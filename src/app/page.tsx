@@ -1,19 +1,53 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
-import { UploadCloud, FileAudio, Loader2, CheckCircle2, ClipboardCopy, FileText, AlertTriangle } from "lucide-react";
+import { 
+  UploadCloud, 
+  FileAudio, 
+  Loader2, 
+  CheckCircle2, 
+  ClipboardCopy, 
+  FileText, 
+  AlertTriangle,
+  Brain,
+  Save,
+  Check,
+  Edit2
+} from "lucide-react";
 import clsx from "clsx";
 
 const FIELD_NAMES = [
-  "Call Recording Date", "Call Type", "Call Duration", "Front Desk Person Name",
-  "Client Name", "Client Phone Number", "Client Email", "New Client / Existing Client", "Source",
-  "Case Number", "Case Type", "Caseworker Assigned", "Last Update Given to Client",
-  "Enquiry Details", "Call Summary",
-  "Front Desk Action Required", "Client Action Required", "Follow Up Required", "Follow Up Deadline", "Follow Up Status", "Escalation Required", "Escalation To",
-  "Script / SOP Followed", "SOP Steps Missed", "Conversation Preparedness", "Conversation Start Greeting", "Conversation End Greeting", "Acknowledging Client Requirement / Empathy", "Answer Quality", "Hold Protocol Followed", "Next Step Communicated to Client", "Call Closed Properly", "Client Showed Signs of Concern or Anxiety", "Assurance / Reassurance Provided by Agent", "Paid Consultation Pitched", "Lead Source Asked", "Voicemail Left if No Answer",
-  "Caseworker / Staff Unresponsiveness",
-  "Tone / Conversation Check", "Client Sentiment", "Overall Call Quality Score", "Evaluator Notes"
+  "Date (DD/MM/YYYY)",
+  "Call Direction",
+  "Client Name",
+  "Phone Number",
+  "Email Address",
+  "Client Type",
+  "Lead Source (New Client Only)",
+  "Case Type",
+  "Caseworker Assigned",
+  "Urgency Flag",
+  "Redirect / Escalation To",
+  "Call Outcome",
+  "Call Summary (2 to 3 lines)",
+  "Action Item",
+  "Action Owner",
+  "Action Due Date (DD/MM/YYYY)",
+  "Action Status",
+  "No. of Follow-Up Attempts",
+  "Follow-Up Dates and Notes",
+  "Next Follow-Up Date",
+  "Blocker / Dependency",
+  "Case Status"
 ];
+
+// Helper to determine dropdown options for fields that have specific allowed values
+const FIELD_OPTIONS: Record<number, string[]> = {
+  1: ["Inbound", "Outbound"], // Call Direction (0-indexed: index 1)
+  5: ["New Client", "Existing Client", "Others"], // Client Type (index 5)
+  9: ["Yes", "No"], // Urgency Flag (index 9)
+  16: ["Open", "In Progress", "Completed", "Cancelled"], // Action Status (index 16)
+};
 
 export default function LOMKPanel() {
   const [file, setFile] = useState<File | null>(null);
@@ -22,7 +56,11 @@ export default function LOMKPanel() {
   const [transcript, setTranscript] = useState("");
   const [extractedFields, setExtractedFields] = useState<string[]>([]);
   const [copied, setCopied] = useState(false);
+  const [trainingStatus, setTrainingStatus] = useState<"idle" | "saving" | "success" | "error">("idle");
   const [hoveredField, setHoveredField] = useState<string | null>(null);
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [feedbackRating, setFeedbackRating] = useState("100% Accurate");
+  const [feedbackNotes, setFeedbackNotes] = useState("");
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
@@ -31,11 +69,9 @@ export default function LOMKPanel() {
   useEffect(() => {
     if (!transcriptRef.current) return;
 
-    // First, clear all highlights
     const allMarks = transcriptRef.current.querySelectorAll("mark") as NodeListOf<HTMLElement>;
     allMarks.forEach(mark => {
       mark.classList.remove("highlighted");
-      // Add base styling to all marks
       mark.style.backgroundColor = "transparent";
       mark.style.color = "inherit";
       mark.style.borderBottom = "2px dashed #cbd5e1";
@@ -43,7 +79,6 @@ export default function LOMKPanel() {
     });
 
     if (hoveredField) {
-      // Find matching marks and highlight them
       const targetMarks = transcriptRef.current.querySelectorAll(`mark[data-field="${hoveredField}"]`) as NodeListOf<HTMLElement>;
       targetMarks.forEach(mark => {
         mark.classList.add("highlighted");
@@ -80,8 +115,8 @@ export default function LOMKPanel() {
     try {
       setStatus("transcribing");
       setErrorMessage("");
+      setTrainingStatus("idle");
 
-      // 1. Transcribe
       const formData = new FormData();
       formData.append("file", file);
 
@@ -100,9 +135,8 @@ export default function LOMKPanel() {
         ? transcribeData.text
         : transcribeData.text?.text || "";
 
-      setTranscript(transcriptText); // Initial raw transcript
+      setTranscript(transcriptText);
 
-      // 2. Evaluate
       setStatus("evaluating");
       const evalRes = await fetch("/api/evaluate", {
         method: "POST",
@@ -117,7 +151,6 @@ export default function LOMKPanel() {
       }
 
       let styledTranscript = evalData.transcript || transcriptText;
-      // Add formatting to Agent and Client labels so they stand out
       styledTranscript = styledTranscript.replace(
         /(Agent:)/g, 
         '<strong class="text-indigo-600 bg-indigo-50 px-1 rounded">$1</strong>'
@@ -127,13 +160,53 @@ export default function LOMKPanel() {
         '<strong class="text-emerald-600 bg-emerald-50 px-1 rounded">$1</strong>'
       );
 
-      setExtractedFields(evalData.fields || []);
-      setTranscript(styledTranscript); // Set the nicely diarized and highlighted one
+      setExtractedFields(evalData.fields || new Array(FIELD_NAMES.length).fill("N/A"));
+      setTranscript(styledTranscript);
       setStatus("done");
     } catch (err: any) {
       console.error(err);
       setStatus("error");
       setErrorMessage(err.message || "An unexpected error occurred.");
+    }
+  };
+
+  const handleFieldChange = (index: number, val: string) => {
+    const updated = [...extractedFields];
+    updated[index] = val;
+    setExtractedFields(updated);
+  };
+
+  const saveAndTrainModel = async () => {
+    try {
+      setTrainingStatus("saving");
+      setIsModalOpen(false); // Close modal when starting save process
+      
+      const fieldsObj: Record<string, string> = {};
+      extractedFields.forEach((val, idx) => {
+        fieldsObj[`field_${idx + 1}`] = val;
+      });
+
+      const response = await fetch("/api/train", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          transcript,
+          fields: fieldsObj,
+          accuracyRating: feedbackRating,
+          correctionNotes: feedbackNotes || "None",
+        }),
+      });
+
+      if (!response.ok) {
+        throw new Error("Failed to submit training data");
+      }
+
+      setTrainingStatus("success");
+      setFeedbackNotes(""); // Reset feedback notes
+      setTimeout(() => setTrainingStatus("idle"), 3000);
+    } catch (err) {
+      console.error(err);
+      setTrainingStatus("error");
     }
   };
 
@@ -148,24 +221,65 @@ export default function LOMKPanel() {
     }
   };
 
+  const startNewAnalysis = () => {
+    setFile(null);
+    setStatus("idle");
+    setTranscript("");
+    setExtractedFields([]);
+    setErrorMessage("");
+    setTrainingStatus("idle");
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 font-sans p-6 md:p-12">
       <div className="max-w-7xl mx-auto space-y-8">
 
         {/* Header */}
-        <header className="flex items-center justify-between border-b border-slate-200 pb-6">
+        <header className="flex flex-col md:flex-row md:items-center justify-between border-b border-slate-200 pb-6 gap-4">
           <div>
-            <h1 className="text-3xl font-bold tracking-tight text-slate-900">LOMK Call Tracker</h1>
-            <p className="text-slate-500 mt-1">Upload front desk calls to automatically extract tracker data.</p>
+            <h1 className="text-3xl font-bold tracking-tight text-slate-900 flex items-center gap-2">
+              LOMK Call Tracker
+              <span className="text-xs bg-indigo-100 text-indigo-800 font-medium px-2 py-0.5 rounded-full flex items-center gap-1">
+                <Brain className="w-3 h-3" /> Self-Training Mode
+              </span>
+            </h1>
+            <p className="text-slate-500 mt-1">Upload front desk call recordings to extract 22 key metrics and train the model.</p>
           </div>
           {status === "done" && (
-            <button
-              onClick={copyToClipboard}
-              className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-lg font-medium transition-colors shadow-sm"
-            >
-              {copied ? <CheckCircle2 className="w-5 h-5" /> : <ClipboardCopy className="w-5 h-5" />}
-              {copied ? "Copied Row to Clipboard" : "Copy to Excel"}
-            </button>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                onClick={startNewAnalysis}
+                className="flex items-center gap-2 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 px-4 py-2.5 rounded-lg font-medium transition-colors shadow-sm"
+              >
+                Analyze Another Call
+              </button>
+
+              <button
+                onClick={() => setIsModalOpen(true)}
+                disabled={trainingStatus === "saving"}
+                className={clsx(
+                  "flex items-center gap-2 px-5 py-2.5 rounded-lg font-medium transition-all shadow-sm border",
+                  trainingStatus === "success" 
+                    ? "bg-emerald-50 text-emerald-700 border-emerald-200" 
+                    : trainingStatus === "error"
+                    ? "bg-red-50 text-red-700 border-red-200"
+                    : "bg-indigo-600 hover:bg-indigo-700 text-white border-transparent"
+                )}
+              >
+                {trainingStatus === "saving" && <Loader2 className="w-5 h-5 animate-spin" />}
+                {trainingStatus === "success" && <Check className="w-5 h-5" />}
+                {trainingStatus === "idle" && <Brain className="w-5 h-5" />}
+                {trainingStatus === "success" ? "Saved & Trained!" : trainingStatus === "saving" ? "Training..." : "Save & Train Model"}
+              </button>
+
+              <button
+                onClick={copyToClipboard}
+                className="flex items-center gap-2 bg-slate-800 hover:bg-slate-900 text-white px-5 py-2.5 rounded-lg font-medium transition-colors shadow-sm"
+              >
+                {copied ? <CheckCircle2 className="w-5 h-5 text-emerald-400" /> : <ClipboardCopy className="w-5 h-5" />}
+                {copied ? "Copied Row to Clipboard" : "Copy to Excel"}
+              </button>
+            </div>
           )}
         </header>
 
@@ -193,9 +307,16 @@ export default function LOMKPanel() {
                   <div className="w-16 h-16 rounded-full bg-slate-100 flex items-center justify-center">
                     <UploadCloud className="w-8 h-8 text-slate-500" />
                   </div>
-                  <div>
+                  <div className="flex flex-col items-center">
                     <p className="text-lg font-medium">Click to upload or drag and drop</p>
                     <p className="text-slate-500 mt-1">MP3, M4A, WAV (Max 25MB recommended)</p>
+                    <button 
+                      type="button" 
+                      onClick={(e) => { e.stopPropagation(); fileInputRef.current?.click(); }}
+                      className="mt-4 px-5 py-2 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold rounded-lg transition-colors border border-slate-300 shadow-sm cursor-pointer"
+                    >
+                      Select Audio File
+                    </button>
                   </div>
                 </div>
               ) : (
@@ -281,7 +402,7 @@ export default function LOMKPanel() {
                   </div>
                   <h3 className="text-xl font-bold text-slate-800">Evaluating Transcript</h3>
                   <p className="text-slate-500 mt-2 max-w-sm">
-                    Gemini 2.5 Flash is currently extracting all 42 fields based on LOMK's instructions...
+                    Gemini is currently extracting the 22 fields based on LOMK's instructions...
                   </p>
                 </div>
               ) : (
@@ -289,56 +410,158 @@ export default function LOMKPanel() {
                   <div className="p-4 border-b border-slate-100 bg-slate-50 flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <CheckCircle2 className="w-5 h-5 text-emerald-500" />
-                      <h2 className="font-semibold text-slate-800">Extracted Fields ({extractedFields.length}/42)</h2>
+                      <h2 className="font-semibold text-slate-800">Extracted Fields ({extractedFields.length}/22)</h2>
                     </div>
+                    <span className="text-xs text-slate-400 flex items-center gap-1">
+                      <Edit2 className="w-3 h-3" /> Inline Editing Enabled
+                    </span>
                   </div>
                   <div className="p-0 overflow-y-auto grow">
                     <table className="w-full text-left text-sm">
                       <thead className="bg-slate-50 sticky top-0 border-b border-slate-200 shadow-sm z-10">
-                    <tr>
-                      <th className="px-4 py-3 font-semibold text-slate-600 w-12 text-center border-r border-slate-200">#</th>
-                      <th className="px-4 py-3 font-semibold text-slate-600 w-1/3 border-r border-slate-200">Field Name</th>
-                      <th className="px-4 py-3 font-semibold text-slate-600">Extracted Value</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {extractedFields.map((val, index) => {
-                      const isFlagged = index === 41 && val !== "None" && val !== "N/A"; // Field 42 Evaluator Notes
-                      const fieldName = FIELD_NAMES[index] || `Unknown Field ${index + 1}`;
-                      return (
-                        <tr
-                          key={index}
-                          className={clsx("hover:bg-indigo-50 transition-colors cursor-pointer", isFlagged && "bg-amber-50/50 hover:bg-amber-100")}
-                          onMouseEnter={() => setHoveredField(fieldName)}
-                          onMouseLeave={() => setHoveredField(null)}
-                        >
-                          <td className="px-4 py-3 text-slate-400 text-center font-mono border-r border-slate-100">{index + 1}</td>
-                          <td className="px-4 py-3 font-medium text-slate-700 border-r border-slate-100">
-                            {fieldName}
-                          </td>
-                          <td className="px-4 py-3 text-slate-800">
-                            {isFlagged ? (
-                              <span className="inline-flex bg-amber-100 text-amber-800 px-2 py-1 rounded text-xs font-semibold">
-                                {val}
-                              </span>
-                            ) : (
-                              val || <span className="text-slate-300 italic">Empty</span>
-                            )}
-                          </td>
+                        <tr>
+                          <th className="px-4 py-3 font-semibold text-slate-600 w-12 text-center border-r border-slate-200">#</th>
+                          <th className="px-4 py-3 font-semibold text-slate-600 w-1/3 border-r border-slate-200">Field Name</th>
+                          <th className="px-4 py-3 font-semibold text-slate-600">Extracted Value (Editable)</th>
                         </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )}
-        </div>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {extractedFields.map((val, index) => {
+                          const fieldName = FIELD_NAMES[index] || `Unknown Field ${index + 1}`;
+                          const options = FIELD_OPTIONS[index];
+
+                          return (
+                            <tr
+                              key={index}
+                              className="hover:bg-indigo-50/50 transition-colors"
+                              onMouseEnter={() => setHoveredField(fieldName)}
+                              onMouseLeave={() => setHoveredField(null)}
+                            >
+                              <td className="px-4 py-3 text-slate-400 text-center font-mono border-r border-slate-100">{index + 1}</td>
+                              <td className="px-4 py-3 font-medium text-slate-700 border-r border-slate-100">
+                                {fieldName}
+                              </td>
+                              <td className="px-4 py-2 text-slate-800">
+                                {options ? (
+                                  <select
+                                    value={val}
+                                    onChange={(e) => handleFieldChange(index, e.target.value)}
+                                    className="w-full bg-white border border-slate-200 rounded px-2 py-1 text-sm focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
+                                  >
+                                    <option value="N/A">N/A</option>
+                                    <option value="Not Applicable">Not Applicable</option>
+                                    {options.map((opt) => (
+                                      <option key={opt} value={opt}>
+                                        {opt}
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : fieldName.includes("Summary") || fieldName.includes("Notes") ? (
+                                  <textarea
+                                    value={val === "N/A" ? "" : val}
+                                    placeholder="N/A"
+                                    onChange={(e) => handleFieldChange(index, e.target.value || "N/A")}
+                                    rows={2}
+                                    className="w-full bg-white border border-slate-200 rounded px-2 py-1 text-sm focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 resize-y"
+                                  />
+                                ) : (
+                                  <input
+                                    type="text"
+                                    value={val === "N/A" ? "" : val}
+                                    placeholder="N/A"
+                                    onChange={(e) => handleFieldChange(index, e.target.value || "N/A")}
+                                    className="w-full bg-white border border-slate-200 rounded px-2 py-1 text-sm focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
+                                  />
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
 
           </div>
         )}
 
       </div>
+
+      {/* Critique Feedback Modal */}
+      {isModalOpen && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-lg w-full p-6 shadow-xl space-y-6 animate-in fade-in zoom-in-95 duration-200">
+            <div>
+              <h3 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+                <Brain className="w-5 h-5 text-indigo-600 animate-pulse" />
+                Train the AI Model
+              </h3>
+              <p className="text-sm text-slate-500 mt-1">
+                Provide critique on this call extraction. Your corrections and ratings will teach the AI what to watch out for next time.
+              </p>
+            </div>
+
+            <div className="space-y-4">
+              {/* Rating Select */}
+              <div>
+                <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+                  Initial AI Accuracy
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {["100% Accurate", "Needed Minor Fixes", "Needed Major Fixes"].map((rating) => (
+                    <button
+                      key={rating}
+                      type="button"
+                      onClick={() => setFeedbackRating(rating)}
+                      className={clsx(
+                        "py-2 px-3 text-xs font-semibold rounded-lg border transition-all cursor-pointer text-center",
+                        feedbackRating === rating
+                          ? "bg-indigo-50 border-indigo-600 text-indigo-700 shadow-sm"
+                          : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
+                      )}
+                    >
+                      {rating}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Correction notes */}
+              <div>
+                <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+                  Corrections / Critique Instructions (Optional)
+                </label>
+                <textarea
+                  value={feedbackNotes}
+                  onChange={(e) => setFeedbackNotes(e.target.value)}
+                  placeholder="e.g. Balakrishnan is the parent/caller client, Naveen is the son/applicant. The model incorrectly set Naveen as the client name. Corrected the email spelling to pdbalki@gmail.com."
+                  rows={4}
+                  className="w-full text-sm border border-slate-200 rounded-lg p-3 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-3 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setIsModalOpen(false)}
+                className="px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50 rounded-lg transition-colors border border-slate-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={saveAndTrainModel}
+                className="px-5 py-2 text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-sm transition-colors cursor-pointer"
+              >
+                Submit & Train Model
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

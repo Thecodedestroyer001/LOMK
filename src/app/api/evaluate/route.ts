@@ -1,25 +1,24 @@
 import { GoogleGenAI } from "@google/genai";
 import { LOMK_SYSTEM_PROMPT } from "@/lib/lomk-instructions";
 import { NextResponse } from "next/server";
+import fs from "fs";
+import path from "path";
 
-const EXPECTED_FIELDS = 42;
+const EXPECTED_FIELDS = 22;
 
-// Ordered field names matching the FIELD_NAMES array in the frontend
 const FIELD_KEYS = [
-  "call_recording_date", "call_type", "call_duration", "front_desk_person_name",
-  "client_name", "client_phone_number", "client_email", "new_or_existing_client", "source",
-  "case_number", "case_type", "caseworker_assigned", "last_update_given_to_client",
-  "enquiry_details", "call_summary",
-  "front_desk_action_required", "client_action_required", "follow_up_required", "follow_up_deadline", "follow_up_status", "escalation_required", "escalation_to",
-  "script_sop_followed", "sop_steps_missed", "conversation_preparedness", "conversation_start_greeting", "conversation_end_greeting", "acknowledging_client_requirement_empathy", "answer_quality", "hold_protocol_followed", "next_step_communicated_to_client", "call_closed_properly", "client_showed_signs_of_concern_or_anxiety", "assurance_reassurance_provided_by_agent", "paid_consultation_pitched", "lead_source_asked", "voicemail_left_if_no_answer",
-  "caseworker_staff_unresponsiveness",
-  "tone_conversation_check", "client_sentiment", "overall_call_quality_score", "evaluator_notes"
+  "call_recording_date", "call_direction", "client_name", "phone_number",
+  "email_address", "client_type", "lead_source", "case_type", "caseworker_assigned",
+  "urgency_flag", "redirect_escalation_to", "call_outcome", "call_summary",
+  "action_item", "action_owner", "action_due_date", "action_status",
+  "no_of_follow_up_attempts", "follow_up_dates_and_notes", "next_follow_up_date",
+  "blocker_dependency", "case_status"
 ];
 
 function extractFieldsFromKeyed(data: Record<string, unknown>): string[] {
   const fields: string[] = new Array(EXPECTED_FIELDS).fill("N/A");
 
-  // Strategy 1: Try field_1 through field_42 keys
+  // Strategy 1: Try field_1 through field_22 keys
   for (let i = 0; i < EXPECTED_FIELDS; i++) {
     const key = `field_${i + 1}`;
     if (data[key] !== undefined && data[key] !== null) {
@@ -65,6 +64,41 @@ export async function POST(req: Request) {
 
     const ai = new GoogleGenAI({ apiKey });
 
+    // Load self-training exemplars dynamically
+    let dynamicInstructions = LOMK_SYSTEM_PROMPT;
+    const trainingPath = path.join(process.cwd(), "data", "training_set.json");
+
+    if (fs.existsSync(trainingPath)) {
+      try {
+        const fileContent = fs.readFileSync(trainingPath, "utf-8");
+        const trainingSet = JSON.parse(fileContent);
+        if (Array.isArray(trainingSet) && trainingSet.length > 0) {
+          // Take up to the last 3 training examples to stay within instruction limits
+          const examples = trainingSet.slice(-3);
+          let examplesText = "\n\n=========================================\n";
+          examplesText += "DYNAMICAL TRAINING DATA (FEW-SHOT EXAMPLES APPROVED BY THE TEAM):\n";
+          examplesText += "Use the following verified mappings as style and extraction rules:\n\n";
+
+          examples.forEach((ex: any, idx: number) => {
+            examplesText += `EXAMPLE ${idx + 1}:\n`;
+            examplesText += `User Raw Input Transcript Reference:\n"""\n${ex.transcript.replace(/<mark[^>]*>|<\/mark>/g, "")}\n"""\n\n`;
+            if (ex.accuracyRating) {
+              examplesText += `Initial AI Accuracy Rating: ${ex.accuracyRating}\n`;
+            }
+            if (ex.correctionNotes && ex.correctionNotes !== "None") {
+              examplesText += `Human Corrections / Critique Instructions:\n👉 "${ex.correctionNotes}"\n(Crucial: Learn from these correction notes to adjust your logic for this run!)\n\n`;
+            }
+            examplesText += `Correct Target Output:\n${JSON.stringify({ transcript: ex.transcript, fields: ex.fields }, null, 2)}\n\n`;
+          });
+          examplesText += "=========================================\n";
+
+          dynamicInstructions += examplesText;
+        }
+      } catch (err) {
+        console.error("Error reading training data in evaluate route:", err);
+      }
+    }
+
     let outputText = "{}";
     let retries = 3;
     let delay = 2000;
@@ -80,7 +114,7 @@ export async function POST(req: Request) {
             },
           ],
           config: {
-            systemInstruction: LOMK_SYSTEM_PROMPT,
+            systemInstruction: dynamicInstructions,
             temperature: 0.15,
             responseMimeType: "application/json",
           },

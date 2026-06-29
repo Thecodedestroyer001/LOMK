@@ -41,6 +41,7 @@ export async function POST(req: Request) {
       model: "whisper-large-v3", // Using the standard large model for better accuracy
       response_format: "text",
       language: "en", // Assuming English for LOMK front desk, helps with accuracy
+      prompt: "Law Offices of Mary Kennedy, LOMK, H-1B, H-4, EAD, PERM, caseworker, visa, consultation, immigration, front desk, Akash, Rish, I-797, I-797A, I-797C, I-94, Notice of Action, Change of Status, Balakrishnan, Naveen, Sreenath.",
     });
 
     return NextResponse.json({ text: transcription });
